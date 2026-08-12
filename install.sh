@@ -610,8 +610,8 @@ if [ -f "${FLAG_FILE}" ]; then
 fi
 
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
-: "\${EMBY_CRACK_URL:=${CRACK_URL}}"
-export EMBY_CRACK_URL
+# 地址在安装时选定，不跟随 compose 里可能过期的值；要换地址请重新执行 install.sh
+export EMBY_CRACK_URL="${CRACK_URL}"
 
 echo "[emby-crack] 使用认证服务 \${EMBY_CRACK_URL}"
 chmod +x /config/emby-crack-${BIN_ARCH} 2>/dev/null || true
@@ -640,25 +640,66 @@ patch_now() {
     fi
   fi
 
-  local rc=0
-  docker exec \
+  local rc=0 out=""
+  out="$(docker exec \
     -e "EMBY_CRACK_URL=${CRACK_URL}" \
     -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
-    "$CONTAINER" "/config/emby-crack-${BIN_ARCH}" || rc=$?
+    "$CONTAINER" "/config/emby-crack-${BIN_ARCH}" 2>&1)" || rc=$?
+  printf '%s\n' "$out"
 
-  if [ "$rc" -ne 0 ]; then
-    warn "补丁执行失败（退出码 ${rc}），上面是它的完整输出"
+  if [ "$rc" -eq 0 ]; then
+    docker exec "$CONTAINER" touch "$FLAG_FILE" >/dev/null 2>&1 || true
+    ok "补丁已应用"
+    return 0
+  fi
+
+  # 破解工具只认原始文件：文件被上一次破解改过之后，它会直接抛异常
+  if printf '%s' "$out" | grep -q '文件不含'; then
+    warn "Emby 的文件已经被上一次破解改过了（里面是旧地址，不再是 mb3admin.com）"
+    info "破解工具只能在原始文件上跑，需要重建容器把 /app/emby 还原成镜像里的样子。"
+    info "重建不会动你的配置和媒体库（都在挂载卷里），只是重启一次 Emby。"
+    if ask_yn "现在重建容器？" y; then
+      recreate_container || return 1
+      # 重建后 custom-cont-init.d 里的脚本会在启动时自动打补丁
+      docker logs "$CONTAINER" 2>&1 | grep -i 'emby-crack' | tail -5 || true
+      return 0
+    fi
+    dim "稍后手动执行: cd $(dirname -- "${COMPOSE_FILE:-.}") && docker compose down && docker compose up -d"
     return 1
   fi
-  docker exec "$CONTAINER" touch "$FLAG_FILE" >/dev/null 2>&1 || true
-  ok "补丁已应用"
+
+  warn "补丁执行失败（退出码 ${rc}），上面是它的完整输出"
+  return 1
+}
+
+# 重建容器，让 /app/emby 恢复成镜像里的原始状态
+recreate_container() {
+  if [ -z "$COMPOSE_FILE" ]; then
+    warn "没有 compose 文件，请手动重建 emby 容器"
+    return 1
+  fi
+  step "重建容器"
+  (cd "$(dirname -- "$COMPOSE_FILE")" && docker compose -f "$COMPOSE_FILE" down) >/dev/null 2>&1 ||
+    (cd "$(dirname -- "$COMPOSE_FILE")" && docker-compose -f "$COMPOSE_FILE" down) >/dev/null 2>&1 || true
+  compose_up || return 1
+  info "等待 Emby 启动…"
+  local i
+  for i in $(seq 1 30); do
+    if docker exec "$CONTAINER" test -f "$EMBY_DLL" 2>/dev/null; then break; fi
+    sleep 2
+  done
+  sleep 5
+  ok "容器已重建"
 }
 
 verify() {
   step "验证"
   local host="${CRACK_URL#*://}"
   local count
-  count="$(docker exec "$CONTAINER" grep -ac -- "$host" "$EMBY_DLL" 2>/dev/null || echo 0)"
+  # grep 没匹配时退出码非 0，这里不能用 || echo 0，否则会拼出 "0\n0"
+  count="$(docker exec "$CONTAINER" grep -ac -- "$host" "$EMBY_DLL" 2>/dev/null || true)"
+  count="${count%%$'\n'*}"
+  [[ "$count" =~ ^[0-9]+$ ]] || count=0
   if [ "$count" -gt 0 ]; then
     ok "Emby.Web.dll 中已写入 ${host}（匹配 ${count} 处）"
     return 0
@@ -692,18 +733,18 @@ render_compose_patch() {
     BEGIN { in_service = 0; svc_indent = -1; done_vol = 0; done_env = 0 }
 
     # 进入目标服务
-    !in_service && $0 ~ "^[ ]*" service ":[ ]*$" {
+    !in_service && $0 ~ "^[ ]*" service ":[ \r]*$" {
       in_service = 1; svc_indent = indent_of($0); print; next
     }
 
     # 离开目标服务（遇到同级或更浅的非空行）
-    in_service && $0 !~ /^[ ]*$/ && $0 !~ /^[ ]*#/ && indent_of($0) <= svc_indent {
+    in_service && $0 !~ /^[ \r]*$/ && $0 !~ /^[ ]*#/ && indent_of($0) <= svc_indent {
       flush_missing()
       in_service = 0
     }
 
     # 服务里的 volumes: 块
-    in_service && $0 ~ /^[ ]*volumes:[ ]*$/ {
+    in_service && $0 ~ /^[ ]*volumes:[ \r]*$/ {
       print
       key_indent = indent_of($0)
       item_indent = key_indent + 2
@@ -713,7 +754,7 @@ render_compose_patch() {
     }
 
     # 服务里的 environment: 块，需要区分列表式和映射式
-    in_service && $0 ~ /^[ ]*environment:[ ]*$/ {
+    in_service && $0 ~ /^[ ]*environment:[ \r]*$/ {
       print
       env_key_indent = indent_of($0)
       pending_env = 1
@@ -723,7 +764,7 @@ render_compose_patch() {
     # environment: 的第一个子项，用来判断风格；判断完不吃掉这行，交给后面的规则
     pending_env {
       pending_env = 0
-      if ($0 ~ /^[ ]*$/ || indent_of($0) <= env_key_indent) {
+      if ($0 ~ /^[ \r]*$/ || indent_of($0) <= env_key_indent) {
         # 空的 environment 块
         style = "list"; env_indent = env_key_indent + 2
       } else {
@@ -736,8 +777,10 @@ render_compose_patch() {
 
     # 失效的 DOCKER_MODS 和会被我们覆盖的旧变量，统统注释掉（卸载时可还原）
     in_service && $0 !~ /^[ ]*#/ &&
-    ($0 ~ /DOCKER_MODS/ || $0 ~ /EMBY_CRACK_URL/ || $0 ~ /DOTNET_SYSTEM_GLOBALIZATION_INVARIANT/) {
-      printf "#%s  %s\n", $0, tag_dis
+    ($0 ~ /DOCKER_MODS/ || $0 ~ /EMBY_CRACK_URL/ || $0 ~ /DOTNET_SYSTEM_GLOBALIZATION_INVARIANT/ ||
+     $0 ~ /:\/custom-cont-init\.d/) {
+      line = $0; sub(/\r$/, "", line)
+      printf "#%s  %s\n", line, tag_dis
       next
     }
 
@@ -773,6 +816,16 @@ render_compose_patch() {
   ' "$base" > "$out"
 }
 
+# compose 里是否已经有挂载和当前这个地址（忽略注释行）
+compose_config_ok() {
+  local f="$1" live
+  live="$(grep -v '^[[:space:]]*#' "$f" 2>/dev/null || true)"
+  printf '%s' "$live" | grep -qF 'custom-cont-init.d:/custom-cont-init.d' || return 1
+  printf '%s' "$live" | grep -qF "EMBY_CRACK_URL=${CRACK_URL}" && return 0
+  printf '%s' "$live" | grep -qF "EMBY_CRACK_URL: ${CRACK_URL}" && return 0
+  return 1
+}
+
 patch_compose() {
   step "持久化配置"
 
@@ -800,8 +853,17 @@ EOF
     return 0
   fi
 
-  if diff -q "$COMPOSE_FILE" "$new" >/dev/null 2>&1; then
+  # 不能只靠 diff 判断：要实打实地确认配置在文件里，而且地址是当前这个
+  if compose_config_ok "$COMPOSE_FILE"; then
     ok "compose 已包含所需配置，无需修改"
+    return 0
+  fi
+
+  if diff -q "$COMPOSE_FILE" "$new" >/dev/null 2>&1; then
+    warn "compose 里缺少需要的配置，但自动改写没能产生任何变化"
+    dim "可能是文件结构不常见（服务名 ${COMPOSE_SERVICE} 没匹配上）"
+    info "请手动往 ${COMPOSE_SERVICE} 服务里加上这几行："
+    printf '%s\n' "$snippet"
     return 0
   fi
 
@@ -821,6 +883,11 @@ EOF
   cp -- "$COMPOSE_FILE" "${COMPOSE_FILE}.bak"
   cp -- "$new" "$COMPOSE_FILE"
   ok "已写入，备份: ${COMPOSE_FILE}.bak"
+
+  if ! compose_config_ok "$COMPOSE_FILE"; then
+    warn "写完之后仍然没检测到需要的配置，请手动核对："
+    printf '%s\n' "$snippet"
+  fi
 
   if ask_yn "是否立即重建容器让配置生效？" y; then
     compose_up
