@@ -1,0 +1,12 @@
+# 构建产物
+dist/
+emby-crack-amd64
+emby-crack-arm64
+
+# 构建缓存 / 中间目录
+.cache/
+output/
+obj/
+bin/
+
+.DS_Store
