@@ -793,13 +793,15 @@ render_compose_patch() {
 
     END { if (in_service) flush_missing() }
 
+    # 只写 EMBY_CRACK_URL。绝对不能在这里加
+    # DOTNET_SYSTEM_GLOBALIZATION_INVARIANT：那是容器级变量，Emby 自己也是 .NET 程序，
+    # 会被一起拖进 invariant 模式，zh-CN 之类的 culture 直接变非法导致启动崩溃。
+    # 破解程序需要它的话，由启动脚本在自己进程里 export，不影响 Emby。
     function emit_env() {
       if (style == "list") {
         printf "%*s- EMBY_CRACK_URL=%s  %s\n", env_indent, "", url, tag
-        printf "%*s- DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1  %s\n", env_indent, "", tag
       } else {
         printf "%*sEMBY_CRACK_URL: %s  %s\n", env_indent, "", url, tag
-        printf "%*sDOTNET_SYSTEM_GLOBALIZATION_INVARIANT: \"1\"  %s\n", env_indent, "", tag
       }
     }
 
@@ -839,8 +841,7 @@ patch_compose() {
 ${C_DIM}    volumes:
       - ${CONFIG_DIR}/custom-cont-init.d:/custom-cont-init.d:ro
     environment:
-      - EMBY_CRACK_URL=${CRACK_URL}
-      - DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1${C_RESET}
+      - EMBY_CRACK_URL=${CRACK_URL}${C_RESET}
 EOF
 )"
 
