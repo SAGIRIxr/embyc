@@ -62,11 +62,15 @@ else
   C_RESET=""; C_BLUE=""; C_GREEN=""; C_YELLOW=""; C_RED=""; C_DIM=""; C_BOLD=""
 fi
 
-step()  { printf '\n%s==>%s %s%s%s\n' "$C_BLUE" "$C_RESET" "$C_BOLD" "$*" "$C_RESET"; }
-info()  { printf '    %s\n' "$*"; }
-ok()    { printf '%s  ok%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+# QUIET=1 时压掉进度类输出（诊断模式用，报告里已经有同样的信息）；
+# warn / die 任何时候都要出来
+QUIET=0
+
+step()  { [ "$QUIET" -eq 1 ] || printf '\n%s==>%s %s%s%s\n' "$C_BLUE" "$C_RESET" "$C_BOLD" "$*" "$C_RESET"; }
+info()  { [ "$QUIET" -eq 1 ] || printf '    %s\n' "$*"; }
+ok()    { [ "$QUIET" -eq 1 ] || printf '%s  ok%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+dim()   { [ "$QUIET" -eq 1 ] || printf '%s    %s%s\n' "$C_DIM" "$*" "$C_RESET"; }
 warn()  { printf '%swarn%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
-dim()   { printf '%s    %s%s\n' "$C_DIM" "$*" "$C_RESET"; }
 die()   { printf '%serror%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
 
 cleanup() {
@@ -187,15 +191,13 @@ case "$SOURCE_MODE" in auto|image|build) ;; *) die "--source 只能是 auto / im
 # ---------------------------------------------------------------- 环境探测 ---
 
 preflight() {
-  step "环境检查"
   command -v docker >/dev/null 2>&1 || die "未找到 docker"
   docker info >/dev/null 2>&1 || die "无法连接 Docker daemon，请用 root 运行，或确认 docker 已启动"
-  ok "docker 可用"
 }
 
 # 找出 emby 容器
 detect_container() {
-  step "定位 emby 容器"
+  step "检查环境"
 
   if [ -n "$CONTAINER" ]; then
     docker inspect "$CONTAINER" >/dev/null 2>&1 || die "找不到容器: $CONTAINER"
@@ -234,8 +236,6 @@ detect_container() {
 
 # 从容器里读出配置路径、架构、compose 信息
 inspect_container() {
-  step "读取容器信息"
-
   CONFIG_DIR="$(docker inspect -f \
     '{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}}{{end}}{{end}}' "$CONTAINER")"
   if [ -z "$CONFIG_DIR" ]; then
@@ -266,33 +266,31 @@ inspect_container() {
     warn "没有找到 compose 文件（可能是 docker run 创建的），稍后只打印需要手动添加的配置"
   fi
 
-  # 容器里已有的 EMBY_CRACK_URL 可以作为默认值
+  # 容器里已有的 EMBY_CRACK_URL 后面直接当默认值用，不用单独播报
   if [ -z "$CRACK_URL" ]; then
     CRACK_URL="$(docker inspect -f \
       '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" | sed -n 's/^EMBY_CRACK_URL=//p' | head -1)"
-    [ -n "$CRACK_URL" ] && dim "从容器环境变量读到 EMBY_CRACK_URL=${CRACK_URL}"
   fi
+}
+
+# 能连上返回 ok，否则 fail
+# 只看连不连得上，不看状态码：registry v2 返回 401、raw 根路径返回 404 都算通，
+# 所以这里不能加 -f（那样非 2xx 会被当成失败）
+probe_site() {
+  local code
+  code="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null || true)"
+  case "$code" in ""|000) printf 'fail' ;; *) printf 'ok' ;; esac
 }
 
 # 探测三个关键站点的连通性
 probe_network() {
   step "网络连通性探测"
 
-  local code
-  code="$(curl -fsS -m 10 -o /dev/null -w '%{http_code}' \
-    "https://raw.githubusercontent.com/" 2>/dev/null || echo "000")"
-  if [ "$code" != "000" ]; then NET_GITHUB="ok"; else NET_GITHUB="fail"; fi
+  NET_GITHUB="$(probe_site "https://raw.githubusercontent.com/")"
+  NET_HUB="$(probe_site "https://registry-1.docker.io/v2/")"
+  NET_MCR="$(probe_site "https://mcr.microsoft.com/v2/")"
 
-  # registry v2 探活返回 401 是正常的
-  code="$(curl -fsS -m 10 -o /dev/null -w '%{http_code}' \
-    "https://registry-1.docker.io/v2/" 2>/dev/null || echo "000")"
-  case "$code" in 000) NET_HUB="fail" ;; *) NET_HUB="ok" ;; esac
-
-  code="$(curl -fsS -m 10 -o /dev/null -w '%{http_code}' \
-    "https://mcr.microsoft.com/v2/" 2>/dev/null || echo "000")"
-  case "$code" in 000) NET_MCR="fail" ;; *) NET_MCR="ok" ;; esac
-
-  local mark
+  local pair mark
   for pair in "GitHub:$NET_GITHUB" "Docker Hub:$NET_HUB" "mcr.microsoft.com:$NET_MCR"; do
     if [ "${pair##*:}" = "ok" ]; then mark="${C_GREEN}通${C_RESET}"; else mark="${C_RED}不通${C_RESET}"; fi
     printf '    %-22s %b\n' "${pair%:*}" "$mark"
@@ -306,9 +304,9 @@ configure() {
 
   # --- GitHub 代理 ---
   if [ -z "$GH_PROXY" ]; then
+    # 上面的连通性表已经说明情况了，这里只用它挑一个默认项
     local def=1
     [ "$NET_GITHUB" = "fail" ] && def=2
-    [ "$NET_GITHUB" = "fail" ] && dim "GitHub 不通，建议配置代理"
     ask_choice "GitHub 代理（用于下载源码 / 构建脚本）：" "$def" \
       "不使用" "${GH_PROXY_PRESETS[0]}" "${GH_PROXY_PRESETS[1]}" "自定义"
     case "$REPLY_INDEX" in
@@ -325,7 +323,6 @@ configure() {
   if [ -z "$HUB_PROXY" ] && [ "$SOURCE_MODE" != "build" ]; then
     local def=1
     [ "$NET_HUB" = "fail" ] && def=2
-    [ "$NET_HUB" = "fail" ] && dim "Docker Hub 不通，建议配置代理（或改用本地编译）"
     ask_choice "Docker Hub 代理（用于拉取 mod 镜像）：" "$def" \
       "不使用" "${HUB_PROXY_PRESETS[0]}" "${HUB_PROXY_PRESETS[1]}" "自定义"
     case "$REPLY_INDEX" in
@@ -474,7 +471,6 @@ deploy_auth_service() {
 	respond /emby/Plugins/SecurityInfo `{"SupporterKey":"","IsMBSupporter":true}`
 }
 CADDYEOF
-  ok "配置文件: ${auth_dir}/Caddyfile"
 
   local image="$AUTH_IMAGE"
   [ -n "$HUB_PROXY" ] && image="${HUB_PROXY}/library/${AUTH_IMAGE}"
@@ -506,7 +502,7 @@ CADDYEOF
 
   CRACK_URL="$url"
   ok "认证服务已就绪: ${CRACK_URL}"
-  dim "容器名 ${AUTH_CONTAINER}，开机自启，卸载时会一并清理"
+  dim "容器 ${AUTH_CONTAINER}（开机自启，卸载时一并清理），配置 ${auth_dir}/Caddyfile"
   return 0
 }
 
@@ -643,12 +639,12 @@ patch_now() {
     fi
   fi
 
+  # 破解工具自己的输出只在出错时才有价值，正常情况下不往屏幕上刷
   local rc=0 out=""
   out="$(docker exec \
     -e "EMBY_CRACK_URL=${CRACK_URL}" \
     -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
     "$CONTAINER" "/config/emby-crack-${BIN_ARCH}" 2>&1)" || rc=$?
-  printf '%s\n' "$out"
 
   if [ "$rc" -eq 0 ]; then
     docker exec "$CONTAINER" touch "$FLAG_FILE" >/dev/null 2>&1 || true
@@ -662,16 +658,16 @@ patch_now() {
     info "破解工具只能在原始文件上跑，需要重建容器把 /app/emby 还原成镜像里的样子。"
     info "重建不会动你的配置和媒体库（都在挂载卷里），只是重启一次 Emby。"
     if ask_yn "现在重建容器？" y; then
+      # 重建后 custom-cont-init.d 里的脚本会在启动时自动打补丁，交给后面的 verify 确认
       recreate_container || return 1
-      # 重建后 custom-cont-init.d 里的脚本会在启动时自动打补丁
-      docker logs "$CONTAINER" 2>&1 | grep -i 'emby-crack' | tail -5 || true
       return 0
     fi
     dim "稍后手动执行: cd $(dirname -- "${COMPOSE_FILE:-.}") && docker compose down && docker compose up -d"
     return 1
   fi
 
-  warn "补丁执行失败（退出码 ${rc}），上面是它的完整输出"
+  warn "补丁执行失败（退出码 ${rc}），它的输出："
+  printf '%s\n' "$out" | sed 's/^/    /'
   return 1
 }
 
@@ -685,22 +681,33 @@ recreate_container() {
   (cd "$(dirname -- "$COMPOSE_FILE")" && docker compose -f "$COMPOSE_FILE" down) >/dev/null 2>&1 ||
     (cd "$(dirname -- "$COMPOSE_FILE")" && docker-compose -f "$COMPOSE_FILE" down) >/dev/null 2>&1 || true
   compose_up || return 1
+
   info "等待 Emby 启动…"
   local i
   for i in $(seq 1 30); do
     if docker exec "$CONTAINER" test -f "$EMBY_DLL" 2>/dev/null; then break; fi
     sleep 2
   done
-  sleep 5
+  # 启动脚本跟 Emby 是并行起来的，补丁落到文件上还要几秒，等一下再交给 verify
+  for i in $(seq 1 10); do
+    if is_patched; then break; fi
+    sleep 2
+  done
   ok "容器已重建"
+}
+
+# 补丁是否已经生效（静默，供流程判断用）
+# 用文本文件判断，不用 dll：dll 里的字符串可能存在压缩资源里，grep 不到，
+# 数出 0 不代表没打补丁
+is_patched() {
+  [ -n "$CRACK_URL" ] || return 1
+  docker exec "$CONTAINER" grep -aq -- "${CRACK_URL#*://}" "$EMBY_JS" 2>/dev/null
 }
 
 verify() {
   step "验证"
   local host="${CRACK_URL#*://}"
-  # 用文本文件判断，不用 dll：dll 里的字符串可能存在压缩资源里，grep 不到，
-  # 数出 0 不代表没打补丁
-  if docker exec "$CONTAINER" grep -aq -- "$host" "$EMBY_JS" 2>/dev/null; then
+  if is_patched; then
     ok "补丁已生效，Emby 的验证请求会打到 ${CRACK_URL}"
     return 0
   fi
@@ -982,13 +989,9 @@ do_install() {
   install_files
   patch_compose
 
-  # compose 重建过容器的话，启动脚本已经自动跑过了，这里再确认一次
-  if ! verify >/dev/null 2>&1; then
-    patch_now || true
-    verify || true
-  else
-    verify
-  fi
+  # compose 重建过容器的话，启动脚本已经自动打过补丁了，不用再打一次
+  is_patched || patch_now || true
+  verify || true
 
   step "完成"
   cat <<EOF
@@ -1011,9 +1014,12 @@ d_sec()  { printf '\n----- %s\n' "$*"; }
 d_run()  { printf '$ %s\n' "$*"; eval "$@" 2>&1 | sed 's/^/  /' || true; }
 
 do_doctor() {
+  # 探测阶段不打印，免得跟下面报告里的信息重复
+  QUIET=1
   preflight
   detect_container
   inspect_container
+  QUIET=0
 
   step "诊断报告（以下整段贴出来）"
 

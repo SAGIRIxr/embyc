@@ -320,9 +320,6 @@ for f in "${BUILT[@]}"; do
   fi
   size="$(du -h -- "$f" | cut -f1)"
   printf '  %s  (%s)\n' "$f" "$size"
-  if command -v file >/dev/null 2>&1; then
-    printf '    %s%s%s\n' "$C_DIM" "$(file -b -- "$f")" "$C_RESET"
-  fi
   if command -v sha256sum >/dev/null 2>&1; then
     printf '    %ssha256: %s%s\n' "$C_DIM" "$(sha256sum -- "$f" | cut -d' ' -f1)" "$C_RESET"
   fi

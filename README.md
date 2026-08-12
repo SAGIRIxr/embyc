@@ -48,7 +48,7 @@ bash install.sh --uninstall
    不会往 compose 里加 `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT`——那是容器级变量，Emby
    自己也是 .NET 程序，会被一起拖进 invariant 模式导致 `zh-CN` 之类的 culture 非法而崩溃；
    破解程序需要它时由启动脚本在自己进程里 export
-7. 立即在运行中的容器里打一次补丁，然后验证 dll 是否真的被改
+7. 补丁没生效的话立即在运行中的容器里打一次，最后验证 Emby 的文件确实指向了你的认证服务
 
 ## 常用参数
 
