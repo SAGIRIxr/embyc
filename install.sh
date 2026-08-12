@@ -20,6 +20,10 @@ UPSTREAM_REPO="https://github.com/guowanghushifu/docker-mods.git"
 UPSTREAM_BRANCH="emby-crack"
 BUILD_SCRIPT_URL="https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/build.sh"
 INIT_SCRIPT_NAME="99-emby-crack.sh"
+AUTH_CONTAINER="emby-crack-auth"
+AUTH_IMAGE="caddy:2-alpine"
+AUTH_PORT_DEFAULT="8097"
+AUTH_PROBE_PATH="/admin/service/registration/validateDevice"
 FLAG_FILE="/app/emby/system/.emby-crack-install"
 EMBY_DLL="/app/emby/system/Emby.Web.dll"
 TAG="# emby-crack"
@@ -331,29 +335,176 @@ configure() {
   HUB_PROXY="${HUB_PROXY#https://}"; HUB_PROXY="${HUB_PROXY#http://}"; HUB_PROXY="${HUB_PROXY%/}"
   [ -n "$HUB_PROXY" ] && ok "Docker Hub 代理: ${HUB_PROXY}"
 
-  # --- 认证服务地址 ---
+  configure_auth
+}
+
+# 认证服务：用已有的，还是在本机起一个
+configure_auth() {
+  if [ -n "$CRACK_URL" ] && [ "$ASSUME_YES" -eq 1 ]; then
+    CRACK_URL="${CRACK_URL%/}"
+    ok "认证服务: ${CRACK_URL}"
+    return 0
+  fi
+
+  local def=2
+  [ -n "$CRACK_URL" ] && def=1
+
+  ask_choice "认证服务（破解只是把 Emby 的验证请求转发过去，这个服务必须存在）：" "$def" \
+    "填写已有的地址" "在本机部署一个（${AUTH_IMAGE} 容器，全自动）"
+
+  if [ "$REPLY_INDEX" -eq 2 ]; then
+    deploy_auth_service && return 0
+    warn "本机部署失败，改为手动填写地址"
+  fi
+
   while true; do
-    if [ -n "$CRACK_URL" ] && [ "$ASSUME_YES" -eq 1 ]; then
-      :
-    else
-      ask "认证服务地址 EMBY_CRACK_URL" "$CRACK_URL"
-      CRACK_URL="$REPLY_VALUE"
-    fi
+    ask "认证服务地址 EMBY_CRACK_URL" "$CRACK_URL"
+    CRACK_URL="${REPLY_VALUE%/}"
     case "$CRACK_URL" in
       https://*|http://*) ;;
-      *) warn "地址必须以 http:// 或 https:// 开头"; CRACK_URL=""; ASSUME_YES=0; continue ;;
+      *) warn "地址必须以 http:// 或 https:// 开头"; continue ;;
     esac
-    CRACK_URL="${CRACK_URL%/}"
+
+    if check_auth_url "$CRACK_URL"; then
+      ok "认证服务可用: ${CRACK_URL}"
+      return 0
+    fi
+
+    # 访问不通不一定是坏事：NAS 上用自己的域名常常因为回环 NAT 而访问不到
+    warn "从本机访问 ${CRACK_URL} 失败"
+    dim "如果这是你自己的域名，可能只是 NAS 回环（hairpin NAT）访问不到，外部其实是好的"
+    ask_choice "怎么办？" 1 \
+      "就用这个地址继续" "改为在本机部署一个" "重新输入地址"
+    case "$REPLY_INDEX" in
+      1) ok "认证服务: ${CRACK_URL}"; return 0 ;;
+      2) deploy_auth_service && return 0
+         warn "本机部署失败，请继续填写地址" ;;
+      3) ;;
+    esac
+  done
+}
+
+# 探测一个地址是不是可用的认证服务
+check_auth_url() {
+  local url="$1" body
+  body="$(curl -fsS -m 10 "${url}${AUTH_PROBE_PATH}" 2>/dev/null || echo "")"
+  case "$body" in
+    *resultCode*GOOD*) return 0 ;;
+    "") return 1 ;;
+    *) # 能连上但返回的不是预期内容，也当作可用，交给用户判断
+       warn "地址能访问，但 ${AUTH_PROBE_PATH} 返回的内容不像认证服务"
+       return 0 ;;
+  esac
+}
+
+# 本机的局域网 IP
+detect_lan_ip() {
+  local ip=""
+  ip="$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]\+\).*/\1/p' | head -1)"
+  [ -z "$ip" ] && ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  printf '%s' "$ip"
+}
+
+port_in_use() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 3>&-; return 0; }
+  return 1
+}
+
+# 在本机跑一个 Caddy 提供认证接口，成功则设置 CRACK_URL 并返回 0
+deploy_auth_service() {
+  step "部署本地认证服务"
+
+  local port="$AUTH_PORT_DEFAULT"
+  while true; do
+    ask "监听端口" "$port"
+    port="$REPLY_VALUE"
+    if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+      warn "端口不合法"; port="$AUTH_PORT_DEFAULT"; continue
+    fi
+    if port_in_use "$port" && ! docker ps -a --format '{{.Names}}' | grep -qx "$AUTH_CONTAINER"; then
+      warn "端口 ${port} 已被占用"; continue
+    fi
     break
   done
-  ok "认证服务: ${CRACK_URL}"
 
-  if ! curl -fsS -m 10 -o /dev/null "$CRACK_URL" 2>/dev/null; then
-    warn "无法访问 ${CRACK_URL}（破解仍会照常安装，但 Emby 之后可能激活失败）"
-    if ! ask_yn "继续？" y; then die "已取消"; fi
-  else
-    ok "认证服务可访问"
+  # Emby 服务端和浏览器都要能访问这个地址，所以用局域网 IP 而不是 127.0.0.1
+  local host; host="$(detect_lan_ip)"
+  ask "访问地址（Emby 和浏览器都要能连上，有域名可以填域名）" "${host:-127.0.0.1}"
+  host="$REPLY_VALUE"
+
+  local url
+  case "$host" in
+    http://*|https://*) url="${host%/}" ;;
+    *) url="http://${host}:${port}" ;;
+  esac
+
+  local auth_dir="${CONFIG_DIR}/emby-crack-auth"
+  mkdir -p "$auth_dir"
+  # 接口定义来自上游 README 的 Caddy 示例
+  cat > "${auth_dir}/Caddyfile" <<'CADDYEOF'
+:80 {
+	@cors_preflight method OPTIONS
+
+	header {
+		Access-Control-Allow-Origin "{header.origin}"
+		Vary Origin
+		Access-Control-Expose-Headers "Authorization"
+		Access-Control-Allow-Credentials "true"
+	}
+
+	handle @cors_preflight {
+		header {
+			Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE"
+			Access-Control-Max-Age "3600"
+		}
+		respond "" 204
+	}
+
+	respond /admin/service/registration/validateDevice `{"cacheExpirationDays":3650,"message":"Device Valid","resultCode":"GOOD"}`
+
+	respond /admin/service/registration/validate `{"featId":"MBSupporter","registered":true,"expDate":"2099-01-01","key":"114514"}`
+
+	respond /admin/service/registration/getStatus `{"deviceStatus":"","planType":"Lifetime","subscriptions":{}}`
+
+	respond /admin/service/appstore/register `{"featId":"","registered":true,"expDate":"2099-01-01","key":""}`
+
+	respond /emby/Plugins/SecurityInfo `{"SupporterKey":"","IsMBSupporter":true}`
+}
+CADDYEOF
+  ok "配置文件: ${auth_dir}/Caddyfile"
+
+  local image="$AUTH_IMAGE"
+  [ -n "$HUB_PROXY" ] && image="${HUB_PROXY}/library/${AUTH_IMAGE}"
+  info "拉取 ${image}"
+  if ! docker pull "$image" >/dev/null 2>&1; then
+    warn "拉取 ${image} 失败（Docker Hub 不通？换个代理再试）"
+    return 1
   fi
+
+  docker rm -f "$AUTH_CONTAINER" >/dev/null 2>&1 || true
+  if ! docker run -d \
+      --name "$AUTH_CONTAINER" \
+      --restart unless-stopped \
+      -p "${port}:80" \
+      -v "${auth_dir}/Caddyfile:/etc/caddy/Caddyfile:ro" \
+      "$image" >/dev/null; then
+    warn "启动认证服务容器失败"
+    return 1
+  fi
+
+  sleep 3
+  if ! check_auth_url "$url"; then
+    warn "认证服务起来了但访问不通，看看日志: docker logs ${AUTH_CONTAINER}"
+    if ask_yn "仍然使用 ${url}？" n; then
+      CRACK_URL="$url"; return 0
+    fi
+    return 1
+  fi
+
+  CRACK_URL="$url"
+  ok "认证服务已就绪: ${CRACK_URL}"
+  dim "容器名 ${AUTH_CONTAINER}，开机自启，卸载时会一并清理"
+  return 0
 }
 
 # ---------------------------------------------------------------- 取二进制 ---
@@ -709,6 +860,14 @@ do_uninstall() {
       rm -f -- "${CONFIG_DIR}/emby-crack-${a}"; ok "已删除 ${CONFIG_DIR}/emby-crack-${a}"
     fi
   done
+
+  if docker ps -a --format '{{.Names}}' | grep -qx "$AUTH_CONTAINER"; then
+    if ask_yn "是否删除本地认证服务容器 ${AUTH_CONTAINER}？" y; then
+      docker rm -f "$AUTH_CONTAINER" >/dev/null 2>&1 || true
+      rm -rf -- "${CONFIG_DIR}/emby-crack-auth"
+      ok "已删除 ${AUTH_CONTAINER}"
+    fi
+  fi
 
   if [ -n "$COMPOSE_FILE" ] && [ -f "$COMPOSE_FILE" ] && grep -q -- "$TAG" "$COMPOSE_FILE"; then
     if ask_yn "是否从 ${COMPOSE_FILE} 移除本脚本加过的配置？" y; then

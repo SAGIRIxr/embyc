@@ -33,10 +33,13 @@ bash install.sh --uninstall
 
 1. 自动找 emby 容器，读出架构、`/config` 宿主机路径、compose 文件位置
 2. 探测 GitHub / Docker Hub / mcr.microsoft.com 连通性，据此给出代理建议
-3. 取二进制：先试着从 mod 镜像里抠（走你选的 Docker Hub 代理），失败自动降级为本地编译（走 mcr.microsoft.com，跟 Docker Hub 是两条线）
-4. 装到 `<config>/emby-crack-<arch>`，并生成 `custom-cont-init.d/99-emby-crack.sh` 让每次启动自动打补丁
-5. 询问后改 compose（备份 `.bak`，加挂载和环境变量，注释掉失效的 `DOCKER_MODS`）
-6. 立即在运行中的容器里打一次补丁，然后验证 dll 是否真的被改
+3. **认证服务**：填已有地址，或让脚本在本机起一个（Caddy 容器，提供破解需要的 5 个接口）。
+   填的地址访问不通时会再问一次——是继续用、改成本机部署、还是重填（NAS 上因为回环 NAT
+   访问不到自己的域名是常事，不代表地址是坏的）
+4. 取二进制：先试着从 mod 镜像里抠（走你选的 Docker Hub 代理），失败自动降级为本地编译（走 mcr.microsoft.com，跟 Docker Hub 是两条线）
+5. 装到 `<config>/emby-crack-<arch>`，并生成 `custom-cont-init.d/99-emby-crack.sh` 让每次启动自动打补丁
+6. 询问后改 compose（备份 `.bak`，加挂载和环境变量，注释掉失效的 `DOCKER_MODS`）
+7. 立即在运行中的容器里打一次补丁，然后验证 dll 是否真的被改
 
 ## 常用参数
 
