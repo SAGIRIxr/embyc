@@ -149,6 +149,7 @@ emby-crack 一键安装脚本
 
 选项:
       --uninstall           卸载：移除破解文件与配置，重建容器还原 dll
+      --doctor              只做诊断，收集现场信息，不改动任何东西
   -c, --container <name>    指定 emby 容器名（默认自动探测）
   -u, --url <url>           EMBY_CRACK_URL，跳过询问
       --gh-proxy <url>      GitHub 代理前缀，如 https://ghproxy.net/
@@ -168,6 +169,7 @@ EOF
 while [ $# -gt 0 ]; do
   case "$1" in
     --uninstall)   ACTION="uninstall"; shift ;;
+    --doctor)      ACTION="doctor"; shift ;;
     -c|--container) [ $# -ge 2 ] || die "$1 需要一个参数"; CONTAINER="$2"; shift 2 ;;
     -u|--url)      [ $# -ge 2 ] || die "$1 需要一个参数"; CRACK_URL="$2"; shift 2 ;;
     --gh-proxy)    [ $# -ge 2 ] || die "$1 需要一个参数"; GH_PROXY="$2"; shift 2 ;;
@@ -997,7 +999,93 @@ do_install() {
 EOF
 }
 
+# ---------------------------------------------------------------- 诊断模式 ---
+# 只读，不改任何东西。输出整段贴出来即可定位问题。
+# 只打印 emby 这一个服务的配置段，不会带出 compose 里其它服务的内容。
+
+d_sec()  { printf '\n----- %s\n' "$*"; }
+d_run()  { printf '$ %s\n' "$*"; eval "$@" 2>&1 | sed 's/^/  /' || true; }
+
+do_doctor() {
+  preflight
+  detect_container
+  inspect_container
+
+  step "诊断报告（以下整段贴出来）"
+
+  d_sec "基本信息"
+  printf '  docker: %s\n' "$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo 未知)"
+  printf '  容器:   %s\n' "$CONTAINER"
+  printf '  镜像:   %s\n' "$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2>/dev/null)"
+  printf '  架构:   %s -> %s\n' "$ARCH" "$BIN_ARCH"
+  printf '  config: %s\n' "$CONFIG_DIR"
+  printf '  compose:%s (服务 %s)\n' "${COMPOSE_FILE:-无}" "${COMPOSE_SERVICE:-无}"
+
+  d_sec "容器环境变量（只列相关的）"
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" 2>/dev/null |
+    grep -E 'EMBY_CRACK_URL|DOCKER_MODS|DOTNET_SYSTEM_GLOBALIZATION|^PUID|^PGID' |
+    sed 's/^/  /' || echo "  (无)"
+
+  d_sec "容器挂载"
+  docker inspect -f '{{range .Mounts}}  {{.Source}} -> {{.Destination}} {{if .RW}}rw{{else}}ro{{end}}
+{{end}}' "$CONTAINER" 2>/dev/null || true
+
+  if [ -n "$COMPOSE_FILE" ] && [ -f "$COMPOSE_FILE" ]; then
+    d_sec "compose 文件"
+    if head -1 "$COMPOSE_FILE" | grep -q $'\r'; then
+      printf '  行尾: CRLF（Windows 风格）\n'
+    else
+      printf '  行尾: LF\n'
+    fi
+    printf '  %s 服务段:\n' "$COMPOSE_SERVICE"
+    awk -v service="$COMPOSE_SERVICE" '
+      function indent_of(s) { match(s, /^[ ]*/); return RLENGTH }
+      !ins && $0 ~ "^[ ]*" service ":[ \r]*$" { ins=1; si=indent_of($0); print "    " $0; next }
+      ins && $0 !~ /^[ \r]*$/ && $0 !~ /^[ ]*#/ && indent_of($0) <= si { ins=0 }
+      ins { print "    " $0 }
+    ' "$COMPOSE_FILE" | cat -A | sed 's/\$$//'
+  fi
+
+  d_sec "宿主机上的文件"
+  d_run "ls -la '$CONFIG_DIR' | grep -E 'emby-crack|custom-cont-init' || echo '(没有相关文件)'"
+  d_run "ls -la '$CONFIG_DIR/custom-cont-init.d' 2>/dev/null || echo '(目录不存在)'"
+
+  d_sec "容器内的文件"
+  d_run "docker exec '$CONTAINER' ls -la /custom-cont-init.d 2>&1 || true"
+  d_run "docker exec '$CONTAINER' ls -la /config/custom-cont-init.d 2>&1 || true"
+  d_run "docker exec '$CONTAINER' ls -la '/config/emby-crack-$BIN_ARCH' 2>&1 || true"
+  d_run "docker exec '$CONTAINER' test -f '$FLAG_FILE' && echo '补丁标记: 存在' || echo '补丁标记: 不存在'"
+
+  d_sec "Emby 文件当前指向哪个地址"
+  d_run "docker exec '$CONTAINER' grep -ac 'mb3admin.com' '$EMBY_DLL' 2>&1 || true"
+  if [ -n "$CRACK_URL" ]; then
+    d_run "docker exec '$CONTAINER' grep -ac '${CRACK_URL#*://}' '$EMBY_DLL' 2>&1 || true"
+  fi
+  d_run "docker exec '$CONTAINER' sh -c \"grep -ao 'https\\?://[a-zA-Z0-9.:_-]*' /app/emby/system/dashboard-ui/embypremiere/embypremiere.js 2>/dev/null | sort -u | head\" || true"
+
+  d_sec "认证服务"
+  if [ -n "$(docker ps -aq --filter "name=^${AUTH_CONTAINER}$" 2>/dev/null)" ]; then
+    d_run "docker ps -a --filter 'name=^${AUTH_CONTAINER}\$' --format '{{.Names}} {{.Status}} {{.Ports}}'"
+  else
+    printf '  (没有本地认证服务容器)\n'
+  fi
+  if [ -n "$CRACK_URL" ]; then
+    printf '  从宿主机访问:\n'
+    d_run "curl -sS -m 8 -o /dev/null -w '  HTTP %{http_code}\n' '${CRACK_URL}${AUTH_PROBE_PATH}' || true"
+    printf '  从 emby 容器内访问:\n'
+    d_run "docker exec '$CONTAINER' curl -sS -m 8 '${CRACK_URL}${AUTH_PROBE_PATH}' || true"
+  fi
+
+  d_sec "Emby 启动日志（相关部分，最后 30 行）"
+  docker logs "$CONTAINER" 2>&1 |
+    grep -i -E 'emby-crack|mod-init|custom-init|custom-cont|deprecat' |
+    tail -30 | sed 's/^/  /' || echo "  (无相关日志)"
+
+  step "报告结束"
+}
+
 case "$ACTION" in
   install)   do_install ;;
   uninstall) do_uninstall ;;
+  doctor)    do_doctor ;;
 esac

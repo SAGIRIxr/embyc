@@ -23,6 +23,12 @@ curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/SAGIRIxr/embyc/
 bash install.sh
 ```
 
+出问题时先收集现场信息（只读，不改任何东西），把输出整段贴出来：
+
+```bash
+bash install.sh --doctor
+```
+
 卸载还原：
 
 ```bash
