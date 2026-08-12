@@ -18,7 +18,12 @@ SDK_IMAGE="mcr.microsoft.com/dotnet/sdk:9.0"
 PROJECT_FILE="emby-crack.csproj"   # 用于校验源码目录是否正确
 BINARY_NAME="emby-crack"           # publish 产物的文件名
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# 通过 curl | bash 运行时没有脚本文件，退回当前目录
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+else
+  SCRIPT_DIR="$(pwd)"
+fi
 OUTPUT_DIR="${SCRIPT_DIR}/dist"
 NUGET_CACHE="${SCRIPT_DIR}/.cache/nuget"
 

@@ -2,7 +2,19 @@
 
 在 Docker 里编译出 amd64 / arm64 两个单文件二进制，宿主机不需要装 .NET SDK，只要有 Docker 和 git。
 
-## Linux / macOS
+## Linux / macOS（一条命令）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/build.sh | bash
+```
+
+产物出现在当前目录的 `dist/` 下。要加参数就用 `bash -s --`：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/build.sh | bash -s -- -a arm64 -o .
+```
+
+也可以先克隆再跑：
 
 ```bash
 git clone https://github.com/SAGIRIxr/embyc.git
@@ -11,17 +23,17 @@ chmod +x build.sh
 ./build.sh
 ```
 
-## Windows (PowerShell)
+## Windows（PowerShell，一条命令）
+
+```powershell
+irm https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/build.ps1 -OutFile build.ps1; powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+也可以先克隆再跑：
 
 ```powershell
 git clone https://github.com/SAGIRIxr/embyc.git
 cd embyc
-.\build.ps1
-```
-
-如果提示脚本被禁止运行：
-
-```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
