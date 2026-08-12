@@ -26,6 +26,7 @@ AUTH_PORT_DEFAULT="8097"
 AUTH_PROBE_PATH="/admin/service/registration/validateDevice"
 FLAG_FILE="/app/emby/system/.emby-crack-install"
 EMBY_DLL="/app/emby/system/Emby.Web.dll"
+EMBY_JS="/app/emby/system/dashboard-ui/embypremiere/embypremiere.js"
 TAG="# emby-crack"
 TAG_DISABLED="# emby-crack-disabled"
 
@@ -697,16 +698,18 @@ recreate_container() {
 verify() {
   step "验证"
   local host="${CRACK_URL#*://}"
-  local count
-  # grep 没匹配时退出码非 0，这里不能用 || echo 0，否则会拼出 "0\n0"
-  count="$(docker exec "$CONTAINER" grep -ac -- "$host" "$EMBY_DLL" 2>/dev/null || true)"
-  count="${count%%$'\n'*}"
-  [[ "$count" =~ ^[0-9]+$ ]] || count=0
-  if [ "$count" -gt 0 ]; then
-    ok "Emby.Web.dll 中已写入 ${host}（匹配 ${count} 处）"
+  # 用文本文件判断，不用 dll：dll 里的字符串可能存在压缩资源里，grep 不到，
+  # 数出 0 不代表没打补丁
+  if docker exec "$CONTAINER" grep -aq -- "$host" "$EMBY_JS" 2>/dev/null; then
+    ok "补丁已生效，Emby 的验证请求会打到 ${CRACK_URL}"
     return 0
   fi
-  warn "Emby.Web.dll 中没有找到 ${host}，补丁可能没生效"
+  warn "没有在 Emby 的文件里找到 ${host}"
+  local current
+  current="$(docker exec "$CONTAINER" sh -c \
+    "grep -ao 'https\\?://[a-zA-Z0-9.:_-]*' '$EMBY_JS' 2>/dev/null | sort -u | grep -v 'emby.media\\|stripe.com'" \
+    2>/dev/null || true)"
+  [ -n "$current" ] && dim "它现在指向: $(printf '%s' "$current" | tr '\n' ' ')"
   return 1
 }
 
@@ -1056,12 +1059,27 @@ do_doctor() {
   d_run "docker exec '$CONTAINER' ls -la '/config/emby-crack-$BIN_ARCH' 2>&1 || true"
   d_run "docker exec '$CONTAINER' test -f '$FLAG_FILE' && echo '补丁标记: 存在' || echo '补丁标记: 不存在'"
 
-  d_sec "Emby 文件当前指向哪个地址"
-  d_run "docker exec '$CONTAINER' grep -ac 'mb3admin.com' '$EMBY_DLL' 2>&1 || true"
-  if [ -n "$CRACK_URL" ]; then
-    d_run "docker exec '$CONTAINER' grep -ac '${CRACK_URL#*://}' '$EMBY_DLL' 2>&1 || true"
+  d_sec "已安装的配置"
+  local installed=""
+  if [ -f "${CONFIG_DIR}/custom-cont-init.d/${INIT_SCRIPT_NAME}" ]; then
+    installed="$(sed -n 's/^export EMBY_CRACK_URL="\(.*\)"$/\1/p' \
+      "${CONFIG_DIR}/custom-cont-init.d/${INIT_SCRIPT_NAME}" 2>/dev/null | head -1)"
+    printf '  启动脚本里记录的地址: %s\n' "${installed:-读取失败}"
+  else
+    printf '  (启动脚本不存在，没装过或已卸载)\n'
   fi
-  d_run "docker exec '$CONTAINER' sh -c \"grep -ao 'https\\?://[a-zA-Z0-9.:_-]*' /app/emby/system/dashboard-ui/embypremiere/embypremiere.js 2>/dev/null | sort -u | head\" || true"
+  [ -n "$CRACK_URL" ] && printf '  本次命令行指定的地址: %s\n' "$CRACK_URL"
+
+  local check_url="${installed:-$CRACK_URL}"
+
+  d_sec "Emby 文件当前指向哪个地址"
+  printf '  embypremiere.js 里出现的地址（这个最准）:\n'
+  d_run "docker exec '$CONTAINER' sh -c \"grep -ao 'https\\?://[a-zA-Z0-9.:_-]*' '$EMBY_JS' 2>/dev/null | sort -u\" || true"
+  printf '  dll 里的计数（仅供参考，字符串可能在压缩资源里 grep 不到）:\n'
+  d_run "docker exec '$CONTAINER' grep -ac 'mb3admin.com' '$EMBY_DLL' 2>&1 || true"
+  if [ -n "$check_url" ]; then
+    d_run "docker exec '$CONTAINER' grep -ac '${check_url#*://}' '$EMBY_DLL' 2>&1 || true"
+  fi
 
   d_sec "认证服务"
   if [ -n "$(docker ps -aq --filter "name=^${AUTH_CONTAINER}$" 2>/dev/null)" ]; then
@@ -1069,11 +1087,12 @@ do_doctor() {
   else
     printf '  (没有本地认证服务容器)\n'
   fi
-  if [ -n "$CRACK_URL" ]; then
+  if [ -n "$check_url" ]; then
+    printf '  探测 %s\n' "$check_url"
     printf '  从宿主机访问:\n'
-    d_run "curl -sS -m 8 -o /dev/null -w '  HTTP %{http_code}\n' '${CRACK_URL}${AUTH_PROBE_PATH}' || true"
+    d_run "curl -sS -m 8 -o /dev/null -w '  HTTP %{http_code}\n' '${check_url}${AUTH_PROBE_PATH}' || true"
     printf '  从 emby 容器内访问:\n'
-    d_run "docker exec '$CONTAINER' curl -sS -m 8 '${CRACK_URL}${AUTH_PROBE_PATH}' || true"
+    d_run "docker exec '$CONTAINER' curl -sS -m 8 '${check_url}${AUTH_PROBE_PATH}' || true"
   fi
 
   d_sec "Emby 启动日志（相关部分，最后 30 行）"
