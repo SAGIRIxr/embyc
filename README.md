@@ -12,14 +12,14 @@
 交互式，会问 GitHub 代理、Docker Hub 代理、认证服务地址，自动探测容器、架构、配置目录和 compose 文件。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/SAGIRIxr/embyc/main/install.sh -o install.sh
 bash install.sh
 ```
 
 GitHub 不通就套代理下载脚本本身：
 
 ```bash
-curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/install.sh -o install.sh
+curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/SAGIRIxr/embyc/main/install.sh -o install.sh
 bash install.sh
 ```
 
@@ -69,19 +69,19 @@ bash install.sh --help
 ## Linux / macOS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/build.sh | bash
+curl -fsSL https://raw.githubusercontent.com/SAGIRIxr/embyc/main/build.sh | bash
 ```
 
 带参数用 `bash -s --`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/build.sh | bash -s -- -a arm64 -o .
+curl -fsSL https://raw.githubusercontent.com/SAGIRIxr/embyc/main/build.sh | bash -s -- -a arm64 -o .
 ```
 
 ## Windows (PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/build.ps1 -OutFile build.ps1; powershell -ExecutionPolicy Bypass -File .\build.ps1
+irm https://raw.githubusercontent.com/SAGIRIxr/embyc/main/build.ps1 -OutFile build.ps1; powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 ## 参数对照

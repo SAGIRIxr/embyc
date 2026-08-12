@@ -18,7 +18,7 @@ set -euo pipefail
 MOD_IMAGE="guowanghushifu/mods:emby-crack"
 UPSTREAM_REPO="https://github.com/guowanghushifu/docker-mods.git"
 UPSTREAM_BRANCH="emby-crack"
-BUILD_SCRIPT_URL="https://raw.githubusercontent.com/SAGIRIxr/embyc/claude/emby-crack-build-script-0896hs/build.sh"
+BUILD_SCRIPT_URL="https://raw.githubusercontent.com/SAGIRIxr/embyc/main/build.sh"
 INIT_SCRIPT_NAME="99-emby-crack.sh"
 AUTH_CONTAINER="emby-crack-auth"
 AUTH_IMAGE="caddy:2-alpine"
